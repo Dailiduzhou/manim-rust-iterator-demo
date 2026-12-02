@@ -4,7 +4,8 @@
 Checks (headless, no visual model):
 1. Every sampled frame decodes at the expected resolution.
 2. Text bands stay inside frame bounds (no right-edge clipping).
-3. Content coverage per section beats a minimum floor (catches blank CJK).
+3. Content coverage per section beats a minimum floor (catches blank CJK),
+   measured at 480p so thresholds do not depend on output resolution.
 4. The final frame contains the full closing sentence (pixel-count proxy).
 """
 from __future__ import annotations
@@ -22,12 +23,13 @@ OUT = sys.argv[2] if len(sys.argv) > 2 else "verification"
 FPS = 30
 BG = np.array([0x14, 0x15, 0x1B], dtype=float)
 
-# one sample per animation section (approx, from low-quality render timings)
-SAMPLES = [1.0, 5.0, 9.0, 13.0, 17.0, 20.0, 23.5, 26.5, 29.5, 33.0, 36.5,
-           40.5, 44.5, 48.0, 51.5, 54.8, 56.5]
+# Settled and transition frames across the complete 119-second timeline.
+SAMPLES = [1.5, 6.0, 9.0, 13.0, 17.0, 22.0, 28.0, 34.0, 40.0, 46.0,
+           52.0, 58.0, 64.0, 70.0, 76.0, 82.0, 88.0, 94.0, 99.0, 104.0,
+           109.0, 114.0, 119.0]
 FLOOR = 0.019  # min fraction of non-background pixels in a settled frame
-# frames captured mid-fade legitimately carry less ink
-FLOOR_EXCEPTIONS = {1.0: 0.015, 23.5: 0.008, 13.0: 0.010, 56.5: 0.010}
+# These samples intentionally capture content fade-outs with labels still visible.
+FLOOR_EXCEPTIONS = {52.0: 0.008, 99.0: 0.005}
 
 
 def main() -> int:
@@ -39,8 +41,12 @@ def main() -> int:
         subprocess.run(
             ["ffmpeg", "-y", "-v", "error", "-ss", str(ts), "-i", VIDEO,
              "-frames:v", "1", str(png)], check=True)
-        im = np.asarray(Image.open(png).convert("RGB"), dtype=float)
-        nonbg = (np.abs(im - BG).sum(axis=2) > 40).mean()
+        source = Image.open(png).convert("RGB")
+        im = np.asarray(source, dtype=float)
+        probe = source if source.size == (854, 480) else source.resize(
+            (854, 480), Image.Resampling.BILINEAR)
+        probe_im = np.asarray(probe, dtype=float)
+        nonbg = (np.abs(probe_im - BG).sum(axis=2) > 40).mean()
         gray = im.mean(axis=2)
         cols = (gray > 140).mean(axis=0)
         clip_r = float(cols[int(len(cols) * 0.97):].max())

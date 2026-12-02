@@ -12,11 +12,12 @@ Render (headless):
     env -u DISPLAY uv run python -m manim render -qh --frame_rate 30 \
         --format mp4 --media_dir media encourage_iterators.py IteratorPipeline
 
-Layout invariants (fix for the reported bugs):
+Layout and timing invariants:
 - every group is width-checked against config.frame_width before display;
-- captions hold at least 0.8s and never share a beat with a banner swap;
-- no raw hex word pills: draws are labeled meaningfully ("第1次取词");
-- pill sequences that would overflow are arranged in grids, not single rows.
+- captions hold at least 1.8s and never share a beat with a banner swap;
+- operation banners sit below headings and are cleared between sections;
+- pill outlines are sized from the rendered text, not a character-count estimate;
+- boxes are created after layout scaling, and shuffled cards return to saved centers.
 """
 
 from manim import (
@@ -27,6 +28,7 @@ from manim import (
     FadeIn,
     FadeOut,
     LEFT,
+    MoveAlongPath,
     MovingCameraScene,
     ORIGIN,
     RIGHT,
@@ -36,6 +38,7 @@ from manim import (
     Transform,
     UP,
     VGroup,
+    VMobject,
     config,
 )
 import manimpango
@@ -45,7 +48,7 @@ import scene_data as D
 # ---------------------------------------------------------------- palette ----
 BG = "#14151b"
 INK = "#e8eaf2"         # main text
-DIM = "#5b6272"         # de-emphasized
+DIM = "#8b95a8"         # secondary text, still legible at 480p
 FIXED = "#8ab4f8"       # blue:   Fixed slot atoms
 CHOICE = "#f8c56a"      # amber:  Choice atoms (drawn from RNG)
 SUFFIX = "#9aa7b8"      # grey:   suffix
@@ -59,7 +62,8 @@ MAGENTA = "#e28ec2"
 FCODE = "#1d1f27"
 
 FPS = 30
-CAPTION_HOLD = 26 / FPS   # minimum hold for every caption after it fades in
+CAPTION_HOLD = 1.8       # minimum settled reading time for every caption
+BANNER_HOLD = 0.45       # let an operation name register before the next action
 
 
 def _mono():
@@ -156,22 +160,36 @@ class IteratorPipeline(MovingCameraScene):
             self.play(FadeOut(self.caption), run_time=8 / FPS)
         self.caption = new_caption
         self.play(FadeIn(self.caption), run_time=8 / FPS)
-        if hold:
-            self.wait(hold)
+        self.wait(max(hold, CAPTION_HOLD))
 
     def set_caption(self, text, hold=CAPTION_HOLD):
-        self.caption_swap(t(text, 27, DIM).to_edge(DOWN, buff=0.36), hold)
+        caption = t(text, 27, DIM)
+        fit_width(caption, SAFE_W)
+        caption.to_edge(DOWN, buff=0.36)
+        self.caption_swap(caption, hold)
+
+    def clear_caption(self):
+        if self.caption is not None:
+            self.play(FadeOut(self.caption), run_time=8 / FPS)
+            self.caption = None
+
+    def clear_chrome(self):
+        mobs = [m for m in (self.banner_m, self.caption) if m is not None]
+        if mobs:
+            self.play(*[FadeOut(m) for m in mobs], run_time=8 / FPS)
+        self.banner_m = None
+        self.caption = None
 
     def banner(self, chip, desc=None):
-        """Top-left operation banner."""
+        """Top-left operation banner, below the section heading."""
         group = VGroup()
         chip_m = op_chip(chip[0], chip[1]) if isinstance(chip, tuple) else chip
         group.add(chip_m)
         if desc:
             d = t(desc, 27, DIM).next_to(chip_m, RIGHT, buff=0.35)
             group.add(d)
-        group.to_corner(UP + LEFT, buff=0.4)
         fit_width(group, SAFE_W)
+        group.to_corner(UP + LEFT, buff=0.4).shift(DOWN * 0.7)
         return group
 
     def show_banner(self, chip, desc=None, run=12 / FPS):
@@ -179,14 +197,16 @@ class IteratorPipeline(MovingCameraScene):
             self.play(FadeOut(self.banner_m), run_time=8 / FPS)
         self.banner_m = self.banner(chip, desc)
         self.play(FadeIn(self.banner_m), run_time=run)
+        self.wait(BANNER_HOLD)
         return self.banner_m
 
     def word_pill(self, label, color=WORD, h=0.5, fs=24):
-        body = RoundedRectangle(corner_radius=h / 2,
-                                 width=0.35 + 0.145 * len(str(label)),
-                                 height=h, fill_color=FCODE, fill_opacity=1,
-                                 stroke_color=color, stroke_width=2)
         txt = Text(str(label), font_size=fs, color=color, font=MONO)
+        height = max(h, txt.height + 0.16)
+        body = RoundedRectangle(corner_radius=height / 2,
+                                 width=txt.width + 0.38,
+                                 height=height, fill_color=FCODE, fill_opacity=1,
+                                 stroke_color=color, stroke_width=2)
         txt.move_to(body)
         g = VGroup(body, txt)
         g.label = txt
@@ -198,6 +218,24 @@ class IteratorPipeline(MovingCameraScene):
         row.arrange(RIGHT, buff=buff)
         fit_width(row, SAFE_W)
         return row
+
+    def card_moves_to(self, cards, targets):
+        moves = []
+        for card, target in zip(cards, targets):
+            start = card.get_center().copy()
+            delta = target - start
+            if abs(delta[0]) < 1e-6 and abs(delta[1]) < 1e-6:
+                continue
+            lift = 1.3 + 1.1 * (len(moves) % 2)
+            path = VMobject()
+            path.set_points_as_corners([
+                start,
+                start + UP * lift,
+                target + UP * lift,
+                target,
+            ])
+            moves.append(MoveAlongPath(card, path))
+        return moves
 
     # --------------------------------------------------------------- beats ---
     def intro(self):
@@ -219,16 +257,16 @@ class IteratorPipeline(MovingCameraScene):
 
         self.play(FadeIn(title), Create(underline), run_time=12 / FPS)
         self.play(FadeIn(sub), run_time=10 / FPS)
-        self.wait(12 / FPS)
+        self.wait(0.8)
         self.play(FadeIn(term), run_time=8 / FPS)
-        self.play(AddTextLetterByLetter(out, time_per_char=0.03))
-        self.wait(16 / FPS)
+        self.play(AddTextLetterByLetter(out, time_per_char=0.04))
+        self.wait(1.5)
         self.intro_mobs = VGroup(title, underline, sub, term, out)
         self.play(FadeOut(self.intro_mobs), run_time=8 / FPS)
 
     def overview(self):
         self.next_section("overview")
-        head = t("34 个迭代器操作，一次驱动整条生成", 34)
+        head = t("34 个迭代器操作，一次驱动整条生成", 34).to_edge(UP, buff=0.45)
         sub = t("28 个内容操作 + 6 个可逆过渡操作", 26, DIM)
         sub.next_to(head, DOWN, buff=0.3)
         self.play(FadeIn(head, shift=UP * 0.2), FadeIn(sub), run_time=10 / FPS)
@@ -245,17 +283,15 @@ class IteratorPipeline(MovingCameraScene):
             col.arrange(DOWN, buff=0.16, aligned_edge=LEFT)
             cols.add(col)
         cols.arrange(RIGHT, buff=0.9)
-        cols.next_to(sub, DOWN, buff=0.7)
+        cols.next_to(sub, DOWN, buff=0.5)
         fit_width(cols, SAFE_W)
 
-        self.play(FadeIn(cols, lag_ratio=0.05), run_time=30 / FPS)
-        self.wait(22 / FPS)
+        self.play(FadeIn(cols, lag_ratio=0.05), run_time=0.8)
+        self.wait(1.2)
         self.set_caption("同一条链：惰性、单遍、可追溯 —— 每一步都被记录", 24 / FPS)
         self.overview_mobs = VGroup(head, sub, cols)
         self.play(FadeOut(self.overview_mobs), run_time=8 / FPS)
-        if self.caption:
-            self.play(FadeOut(self.caption), run_time=6 / FPS)
-            self.caption = None
+        self.clear_chrome()
 
     def lazy_rng(self):
         self.next_section("lazy_rng")
@@ -288,14 +324,13 @@ class IteratorPipeline(MovingCameraScene):
 
         # seed + budget notes on the right (clear of the words column below)
         seed_p = self.word_pill("seed", color=CYAN, h=0.6, fs=24)
-        seed_p.to_corner(UP + RIGHT, buff=0.5)
-        # clamp the whole right-side column (seed pill, note, budget, words) inside the frame
+        seed_p.to_corner(UP + RIGHT, buff=0.5).shift(DOWN * 0.8)
         seed_note = t('种子 = blake3("demo")', 21, DIM)
         seed_note.next_to(seed_p, DOWN, buff=0.2)
         if seed_note.get_right()[0] > config.frame_width / 2 - 0.3:
             seed_note.align_to(seed_p, RIGHT)
         budget = t("预算上限：4096 次取词", 21, DIM)
-        budget.next_to(seed_note, DOWN, buff=0.55)
+        budget.next_to(seed_note, DOWN, buff=0.45, aligned_edge=RIGHT)
 
         self.play(FadeIn(seed_p), FadeIn(seed_note), run_time=8 / FPS)
         self.play(FadeIn(budget), run_time=6 / FPS)
@@ -305,20 +340,20 @@ class IteratorPipeline(MovingCameraScene):
         draw_labels = ["第1词 → 选主题", "第2词 → 选句式",
                        "第3词 → 填槽位0", "第4词 → 填槽位1"]
         words = VGroup()
-        prev = seed_note
+        prev = budget
         for label in draw_labels:
             w = self.word_pill(label, color=WORD, h=0.52, fs=22)
-            w.next_to(prev, DOWN, buff=0.42, aligned_edge=RIGHT)
+            w.next_to(prev, DOWN, buff=0.32, aligned_edge=RIGHT)
             words.add(w)
             prev = w
-        fit_width(words, SAFE_W)  # keep the right-aligned column inside the frame
         for w in words:
             self.play(FadeIn(w, shift=LEFT * 0.4), run_time=8 / FPS)
-            self.wait(4 / FPS)
+            self.wait(0.45)
         self.set_caption("整句话只消耗 4 次取词 —— 按需取值", 20 / FPS)
 
         self.lazy_mobs = VGroup(head, sub, src, seed_p, seed_note, budget, words)
         self.play(FadeOut(self.lazy_mobs), run_time=8 / FPS)
+        self.clear_chrome()
 
     def branch_prune(self):
         self.next_section("branch_prune")
@@ -326,58 +361,55 @@ class IteratorPipeline(MovingCameraScene):
         self.play(FadeIn(head), run_time=8 / FPS)
 
         rng_p = self.word_pill("SplitMix64", color=CYAN, h=0.5, fs=24)
-        rng_p.to_edge(LEFT, buff=0.7).shift(UP * 1.4)
         draws = t("第1词 / 第2词", 21, DIM, mono=True)
+        theme_calc = t(f"第1词 % 4 → 主题「{D.THEMES[D.THEME]}」", 26, INK)
+        cat = VGroup(*[self.word_pill(x, color=DIM, h=0.44, fs=22)
+                       for x in ["中文目录", "英文目录"]]).arrange(DOWN, buff=0.4)
+        themes = VGroup(*[self.word_pill(n, color=DIM, h=0.44, fs=22)
+                          for n in D.THEMES]).arrange(DOWN, buff=0.34)
+        frames = VGroup(*[self.word_pill(x, color=DIM, h=0.44, fs=21)
+                          for x in ["step.begin", "step.credit"]]).arrange(DOWN, buff=0.4)
+
+        rng_p.to_edge(LEFT, buff=0.7).shift(UP * 1.4)
         draws.next_to(rng_p, DOWN, buff=0.4)
+        theme_calc.next_to(rng_p, RIGHT, buff=0.8).align_to(rng_p, UP)
+        cat.next_to(theme_calc, RIGHT, buff=0.7).align_to(theme_calc, UP)
+        themes.next_to(cat, RIGHT, buff=0.7).align_to(cat, UP)
+        frames.next_to(themes, RIGHT, buff=0.7).align_to(themes, UP)
+        chain = VGroup(rng_p, draws, theme_calc, cat, themes, frames)
+        fit_width(chain, SAFE_W)
+        chain.move_to(DOWN * 0.25)
+
         self.play(FadeIn(rng_p), FadeIn(draws), run_time=8 / FPS)
 
-        # ---- 01 map: theme
         self.show_banner((1, "map"), "第1词 → 主题")
-        theme_calc = t(f"第1词 % 4 → 主题「{D.THEMES[D.THEME]}」", 26, INK, mono=False)
-        theme_calc.next_to(rng_p, RIGHT, buff=1.1).align_to(rng_p, UP)
         self.play(FadeIn(theme_calc, shift=RIGHT * 0.3), run_time=8 / FPS)
-        self.wait(10 / FPS)
+        self.wait(0.6)
 
-        # ---- 03/04: catalogues -> language filter
         self.show_banner((3, "flat_map"), "一个值 → 双语目录")
-        cat = VGroup(*[self.word_pill(x, color=DIM, h=0.44, fs=22) for x in ["中文目录", "英文目录"]])
-        cat.arrange(DOWN, buff=0.4)
-        cat.next_to(theme_calc, RIGHT, buff=0.9).align_to(theme_calc, UP)
         self.play(FadeIn(cat, lag_ratio=0.1), run_time=8 / FPS)
-        self.wait(8 / FPS)
+        self.wait(0.6)
 
         self.show_banner((4, "filter"), "只放行目标语言")
         keep_box = SurroundingRectangle(cat[1], color=INSERT, buff=0.06, stroke_width=3)
         self.play(Create(keep_box), cat[0].animate.set_opacity(0.25), run_time=9 / FPS)
         self.set_caption("英文目录通过，中文目录被丢弃 —— 2 进 1 出", 18 / FPS)
         self.play(FadeOut(keep_box), FadeOut(cat[0]), run_time=8 / FPS)
+        self.clear_caption()
 
-        # ---- 05/06: theme grid
         self.show_banner((5, "flat_map"), "目录 → 4 个主题行")
-        themes = VGroup(*[self.word_pill(n, color=DIM, h=0.44, fs=22)
-                          for n in D.THEMES])
-        themes.arrange(DOWN, buff=0.34)
-        themes.next_to(cat[1], RIGHT, buff=0.9).align_to(cat[1], UP)
         self.play(FadeIn(themes, lag_ratio=0.08), run_time=10 / FPS)
-        self.wait(6 / FPS)
+        self.wait(0.5)
         self.show_banner((6, "filter"), "只留第1词选中的主题")
         kept_box = SurroundingRectangle(themes[2], color=INSERT, buff=0.06, stroke_width=3)
         self.play(Create(kept_box),
                   *[themes[i].animate.set_opacity(0.25) for i in (0, 1, 3)],
                   run_time=10 / FPS)
-        self.wait(10 / FPS)
+        self.wait(0.8)
 
-        # ---- 07/08: structures
         self.show_banner((7, "flat_map"), "主题 → 2 个句式")
-        frames = VGroup(*[self.word_pill(x, color=DIM, h=0.44, fs=21)
-                          for x in ["step.begin", "step.credit"]])
-        frames.arrange(DOWN, buff=0.4)
-        frames.next_to(themes[2], RIGHT, buff=0.9).align_to(themes[2], UP)
-        # keep the whole chain inside the frame
-        chain = VGroup(rng_p, draws, theme_calc, cat[1], themes, frames)
-        fit_width(chain, SAFE_W)
         self.play(FadeIn(frames, lag_ratio=0.08), run_time=8 / FPS)
-        self.wait(6 / FPS)
+        self.wait(0.5)
         self.show_banner((8, "filter"), "只留第2词选中的句式")
         fbox = SurroundingRectangle(frames[0], color=INSERT, buff=0.06, stroke_width=3)
         self.play(Create(fbox), frames[1].animate.set_opacity(0.25), run_time=9 / FPS)
@@ -386,6 +418,7 @@ class IteratorPipeline(MovingCameraScene):
         self.branch_mobs = VGroup(head, rng_p, draws, theme_calc, cat[1],
                                   themes, frames, kept_box, fbox)
         self.play(FadeOut(self.branch_mobs), run_time=8 / FPS)
+        self.clear_chrome()
 
     def slot_grouping(self):
         self.next_section("slot_grouping")
@@ -413,30 +446,35 @@ class IteratorPipeline(MovingCameraScene):
         fade_idx = [2, 3, 5, 9]
         self.play(*[rows[i].animate.set_opacity(0.18) for i in fade_idx], run_time=10 / FPS)
         self.set_caption("10 行中 4 行归属不符 → 丢弃", 18 / FPS)
+        self.clear_caption()
 
         self.show_banner((13, "scan"), "攒到槽边界才吐出一个完整组")
         g0 = SurroundingRectangle(VGroup(rows[0], rows[1], rows[4]),
                                   color=CYAN, buff=0.09, stroke_width=3, corner_radius=0.08)
         self.play(Create(g0), run_time=9 / FPS)
         group_chip0 = self.word_pill("组0 = [small, manageable]", color=CYAN, fs=22, h=0.5)
-        group_chip0.next_to(rows, RIGHT, buff=1.1).align_to(rows[0], UP)
+        chip_x = rows.get_right()[0] + 0.7
+        fit_width(group_chip0, config.frame_width / 2 - 0.5 - chip_x)
+        group_chip0.next_to(rows, RIGHT, buff=0.7).align_to(rows[0], UP)
         self.play(FadeIn(group_chip0, shift=RIGHT * 0.3), run_time=8 / FPS)
         self.wait(8 / FPS)
         g1 = SurroundingRectangle(VGroup(rows[6], rows[7], rows[8]),
                                   color=CYAN, buff=0.09, stroke_width=3, corner_radius=0.08)
         self.play(Create(g1), FadeOut(g0), run_time=9 / FPS)
         group_chip1 = self.word_pill("组1 = [at your own pace]", color=CYAN, fs=22, h=0.5)
+        fit_width(group_chip1, config.frame_width / 2 - 0.5 - chip_x)
         group_chip1.next_to(group_chip0, DOWN, buff=0.5, aligned_edge=LEFT)
         self.play(FadeIn(group_chip1, shift=RIGHT * 0.3), run_time=8 / FPS)
         self.wait(8 / FPS)
 
         self.show_banner((14, "flatten"), "Some(组) → 组")
         chips = VGroup(group_chip0, group_chip1)
-        self.play(chips.animate.set_color(INK), run_time=6 / FPS)
+        self.play(*[chip.label.animate.set_color(INK) for chip in chips], run_time=6 / FPS)
         self.set_caption("scan 输出 Option —— flatten 拿掉这层包装", 18 / FPS)
 
         self.slot_mobs = VGroup(head, rows, chips, g1)
         self.play(FadeOut(self.slot_mobs), run_time=8 / FPS)
+        self.clear_chrome()
 
     def zip_choice(self):
         self.next_section("zip_choice")
@@ -450,8 +488,9 @@ class IteratorPipeline(MovingCameraScene):
 
         w2 = self.word_pill("第3词", color=WORD, fs=24, h=0.5)
         w3 = self.word_pill("第4词", color=WORD, fs=24, h=0.5)
-        words = VGroup(w2, w3).arrange(DOWN, buff=1.4)
-        words.next_to(groups, RIGHT, buff=1.6).shift(DOWN * 0.1)
+        w2.next_to(group0, RIGHT, buff=1.6)
+        w3.next_to(group1, RIGHT, buff=1.6)
+        words = VGroup(w2, w3)
 
         self.show_banner((15, "zip"), "完整组 × 随机词")
         self.play(FadeIn(groups), run_time=8 / FPS)
@@ -473,6 +512,7 @@ class IteratorPipeline(MovingCameraScene):
 
         self.zip_mobs = VGroup(head, groups, words, pair_arrows, pair0, pair1)
         self.play(FadeOut(self.zip_mobs), run_time=8 / FPS)
+        self.clear_chrome()
 
     def chain_suffix(self):
         self.next_section("chain_suffix")
@@ -507,12 +547,13 @@ class IteratorPipeline(MovingCameraScene):
 
         self.chain_mobs = VGroup(head, frags, suffix, plus, joined_label)
         self.play(FadeOut(self.chain_mobs), run_time=8 / FPS)
+        self.clear_chrome()
 
     def transitions(self):
         self.next_section("transitions")
         head = t("6 个可逆过渡操作", 36).to_edge(UP, buff=0.5)
         sub = t("配序号 → 去序号 → 包一层 → 拆一层 → 洗牌 → 复原", 22, DIM)
-        sub.next_to(head, DOWN, buff=0.3)
+        sub.next_to(head, DOWN, buff=0.75)
         self.play(FadeIn(head), FadeIn(sub), run_time=9 / FPS)
 
         frag = VGroup(*[self.word_pill(w, color=FIXED, h=0.5, fs=23)
@@ -543,43 +584,54 @@ class IteratorPipeline(MovingCameraScene):
         self.show_banner((22, "flatten"), "拆开 Once")
         self.play(FadeOut(wrap), run_time=7 / FPS)
         self.wait(8 / FPS)
+        self.clear_caption()
 
         cards = VGroup()
         base_words = ["take", "one", "step", "at", "your", "own", "pace", ".", "句末"]
         for w in base_words:
             card = self.word_pill(w, color=FIXED, h=0.6, fs=24)
             cards.add(card)
+        card_w = max(c.width for c in cards)
+        card_h = max(c.height for c in cards)
+        for c in cards:
+            c[0].stretch_to_fit_width(card_w)
+            c[0].stretch_to_fit_height(card_h)
         cards.arrange(RIGHT, buff=0.2)
         fit_width(cards, SAFE_W)
         cards.shift(DOWN * 0.9)
+        original_centers = [c.get_center().copy() for c in cards]
         labels = VGroup(*[t(str(i), 17, DIM, mono=True) for i in range(len(base_words))])
         for c, lab in zip(cards, labels):
-            lab.next_to(c, DOWN, buff=0.08)
+            lab.next_to(c, DOWN, buff=0.12)
 
         self.show_banner((23, "map"), "固定种子 2 洗牌")
-        self.play(FadeOut(frag), FadeOut(ops_row), FadeIn(cards, lag_ratio=0.04),
-                  FadeIn(labels, lag_ratio=0.04), run_time=12 / FPS)
-        self.wait(10 / FPS)
-        self.play(
-            cards[4].animate.move_to(cards[6].get_center()),
-            cards[6].animate.move_to(cards[4].get_center()),
-            run_time=8 / FPS)
-        self.play(
-            cards[5].animate.move_to(cards[7].get_center()),
-            cards[7].animate.move_to(cards[5].get_center()),
-            run_time=8 / FPS)
+        self.play(FadeOut(frag), FadeOut(ops_row), run_time=8 / FPS)
+        self.play(FadeIn(cards, lag_ratio=0.04), FadeIn(labels, lag_ratio=0.04),
+                  run_time=12 / FPS)
+        self.wait(0.8)
+        self.play(*self.card_moves_to(
+            [cards[4], cards[6]],
+            [cards[6].get_center().copy(), cards[4].get_center().copy()],
+        ), run_time=0.9)
+        self.play(*self.card_moves_to(
+            [cards[5], cards[7]],
+            [cards[7].get_center().copy(), cards[5].get_center().copy()],
+        ), run_time=0.9)
         self.set_caption("洗牌不碰主题与选词的随机源 —— 独立种子 2", 18 / FPS)
-        self.wait(10 / FPS)
+        self.wait(0.6)
 
         self.show_banner((24, "map"), "按原位复原")
-        self.play(
-            *[c.animate.move_to(lab.get_center() + UP * 0.34)
-              for c, lab in zip(cards, labels)],
-            run_time=12 / FPS)
+        self.play(*self.card_moves_to(
+            [cards[4], cards[6]], [original_centers[4], original_centers[6]],
+        ), run_time=0.8)
+        self.play(*self.card_moves_to(
+            [cards[5], cards[7]], [original_centers[5], original_centers[7]],
+        ), run_time=0.8)
         self.set_caption("带原位标签 → 排序即复原，完全可逆", 18 / FPS)
 
         self.trans_mobs = VGroup(head, sub, cards, labels)
         self.play(FadeOut(self.trans_mobs), run_time=8 / FPS)
+        self.clear_chrome()
 
     def revise_and_stop(self):
         self.next_section("revise_and_stop")
@@ -594,6 +646,7 @@ class IteratorPipeline(MovingCameraScene):
         row_b = VGroup(*[self.word_pill(w, color=FIXED, h=0.56, fs=24)
                          for w in seq_words[6:]]).arrange(RIGHT, buff=0.18)
         seq = VGroup(row_a, row_b).arrange(DOWN, buff=0.5, aligned_edge=LEFT)
+        fit_width(seq, SAFE_W)
         seq.shift(UP * 0.5)
 
         self.show_banner((25, "flat_map"), "片段 → 单词流")
@@ -616,6 +669,7 @@ class IteratorPipeline(MovingCameraScene):
         self.set_caption("插 1 删 1 —— 编辑被计数，末尾断言恰好各 1 次", 18 / FPS)
         self.play(FadeOut(take_pill), FadeOut(strike), run_time=8 / FPS)
         self.wait(6 / FPS)
+        self.clear_caption()
 
         self.show_banner((28, "take_while"), "遇到句末立即断流")
         end_pill = row_b[-1]
@@ -628,6 +682,7 @@ class IteratorPipeline(MovingCameraScene):
 
         self.rev_mobs = VGroup(head, seq, inserted, rule_note, after, stop_ring)
         self.play(FadeOut(self.rev_mobs), run_time=8 / FPS)
+        self.clear_chrome()
 
     def text_fold(self):
         self.next_section("text_fold")
@@ -642,6 +697,7 @@ class IteratorPipeline(MovingCameraScene):
         row_b = VGroup(*[self.word_pill(w, color=FIXED, h=0.52, fs=22)
                          for w in fold_words[5:]]).arrange(RIGHT, buff=0.16)
         seq = VGroup(row_a, row_b).arrange(DOWN, buff=0.4, aligned_edge=LEFT)
+        fit_width(seq, SAFE_W)
         seq.shift(UP * 1.0)
         self.show_banner((30, "map"), "词元 → 文本")
         self.play(FadeIn(seq, lag_ratio=0.05), run_time=10 / FPS)
@@ -650,14 +706,16 @@ class IteratorPipeline(MovingCameraScene):
         self.show_banner((31, "scan"), "看过前文 → 决定空格")
         space = t("前面有词？→ 前置空格", 22, DIM)
         space.next_to(seq, DOWN, buff=0.5)
+        self.play(FadeIn(space), run_time=8 / FPS)
+        self.wait(0.6)
         self.show_banner((33, "scan"), "首词大写")
         cap_label = t("首词大写 try → Try", 24, CYAN, mono=False)
         cap_label.next_to(space, DOWN, buff=0.4)
-        self.play(FadeIn(space), run_time=6 / FPS)
         self.play(FadeIn(cap_label), run_time=8 / FPS)
         self.set_caption("scan 逐项携带状态：空格、大小写都由「之前」决定", 18 / FPS)
 
         # 34 fold: accumulate
+        self.clear_caption()
         self.show_banner((34, "fold"), "String 拼接，512 字节上限")
         self.play(FadeOut(space), FadeOut(cap_label), run_time=6 / FPS)
         acc = t("", 34, INK, mono=True)
@@ -665,11 +723,11 @@ class IteratorPipeline(MovingCameraScene):
         chars = len(D.FINAL_TEXT)
         steps = [8, 14, 24, chars]
         for n in steps:
-            self.play(FadeOut(acc), run_time=4 / FPS)
+            self.play(FadeOut(acc), run_time=6 / FPS)
             acc = t(D.FINAL_TEXT[:n], 34, INK, mono=True).to_edge(DOWN, buff=1.1)
-            self.play(FadeIn(acc), run_time=6 / FPS)
-            self.wait(6 / FPS)
-        self.wait(8 / FPS)
+            self.play(FadeIn(acc), run_time=8 / FPS)
+            self.wait(0.8)
+        self.wait(0.5)
         final = t(D.FINAL_TEXT, 40, INK, mono=True)
         fit_width(final, SAFE_W)
         self.play(FadeOut(seq), Transform(acc, final.move_to(ORIGIN + UP * 0.4)),
@@ -678,6 +736,7 @@ class IteratorPipeline(MovingCameraScene):
 
         self.fold_mobs = VGroup(head, seq, acc)
         self.play(FadeOut(self.fold_mobs), run_time=8 / FPS)
+        self.clear_chrome()
 
     def outro(self):
         self.next_section("outro")
@@ -692,4 +751,4 @@ class IteratorPipeline(MovingCameraScene):
                                      stroke_width=0).next_to(title, UP, buff=0.25)
         self.play(FadeIn(title), Create(underline), FadeIn(seed_line), FadeIn(credit),
                   run_time=14 / FPS)
-        self.wait(30 / FPS)
+        self.wait(2.5)
