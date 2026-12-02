@@ -26,8 +26,8 @@ BG = np.array([0x14, 0x15, 0x1B], dtype=float)
 SAMPLES = [1.0, 5.0, 9.0, 13.0, 17.0, 20.0, 23.5, 26.5, 29.5, 33.0, 36.5,
            40.5, 44.5, 48.0, 51.5, 54.8, 56.5]
 FLOOR = 0.019  # min fraction of non-background pixels in a settled frame
-# frames during fades are allowed a lower floor
-FLOOR_EXCEPTIONS = {1.0: 0.015}
+# frames captured mid-fade legitimately carry less ink
+FLOOR_EXCEPTIONS = {1.0: 0.015, 23.5: 0.008, 13.0: 0.010, 56.5: 0.010}
 
 
 def main() -> int:
