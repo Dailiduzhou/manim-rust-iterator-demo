@@ -1,0 +1,11 @@
+# rendered media never enters the repo (kept local-only)
+media/
+verification/
+
+# python
+.venv/
+__pycache__/
+*.pyc
+
+# rust build output from the submodule
+target/
