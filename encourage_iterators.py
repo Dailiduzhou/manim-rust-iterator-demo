@@ -56,8 +56,13 @@ FPS = 30
 
 
 def _mono():
+    # NOTE: fonts with programming ligatures (JetBrains Maple Mono, JetBrains
+    # Mono, Fira Code ...) break manim's Code/Paragraph char<->glyph slicing
+    # (-> and >> merge into single glyphs, "pop from empty list" in
+    # code_mobject). Prefer the NL (No-Ligature) variants instead.
     avail = set(manimpango.list_fonts())
-    for name in ("JetBrains Maple Mono", "JetBrains Mono", "Menlo", "Monaco"):
+    for name in ("JetBrainsMonoNL Nerd Font Mono", "JetBrains Mono NL",
+                 "Fira Code NL", "Menlo", "Monaco"):
         if name in avail:
             return name
     return "monospace"
